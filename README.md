@@ -21,7 +21,7 @@ pi --no-session --no-extensions --no-skills --no-context-files \
   -e ./extension.ts -e ./capture-provider.ts --print '查询上海的天气'
 ```
 
-`capture-provider.ts` 通过 `before_provider_request` 将发送前的请求体写入 `logs/weather-api-*/`，不会记录认证请求头。请求体仍可能包含系统提示、对话和工具结果，**只在本地查看，不要分享原始文件**。`logs/` 已加入 `.gitignore`。
+`capture-provider.ts` 通过 `before_provider_request` 将发送前的请求体写入 `logs/weather-api-*/`，不会记录认证请求头。请求体仍可能包含系统提示、对话和工具结果，**只在本地查看，不要分享原始文件**。原始采集目录由 `.gitignore` 排除；仓库提供 [logs/samples/](logs/samples/) 中的学习样例。
 
 架构和调用流程见 [技术架构入门.html](技术架构入门.html)。
 

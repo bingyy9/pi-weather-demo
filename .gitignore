@@ -1,5 +1,6 @@
 .DS_Store
-/logs/
+/logs/*
+!/logs/samples/
 /node_modules/
 /.env
 /.env.*
