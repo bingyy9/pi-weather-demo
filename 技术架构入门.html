@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从零看懂 Pi Agent 插件：以天气查询为例</title>
+<style>
+:root{color-scheme:light;--ink:#192a39;--muted:#455d6d;--paper:#f5f8fa;--line:#cddde5;--accent:#075b65;--tint:#eaf6f5}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.8 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}a{color:var(--accent);text-underline-offset:.17em}header,main,footer{max-width:900px;margin:auto;padding:0 24px}header{padding-top:44px}h1,h2,h3{line-height:1.35}h1{font-size:clamp(2rem,5vw,3rem);margin:.25rem 0 1rem}h2{margin-top:0}h3{margin-bottom:.5rem}p{margin:.7rem 0}.eyebrow{color:var(--accent);font-weight:750;letter-spacing:.12em}.lede,figcaption,footer{color:var(--muted)}nav,section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:clamp(15px,4vw,30px);margin:22px 0}nav ul{margin:0;padding-left:1.4rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:4px 12px}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em}p code,li code,td code{background:#edf3f6;border-radius:4px;padding:.08em .22em;overflow-wrap:anywhere}pre{background:#132630;color:#e6f6ff;padding:15px;border-radius:9px;overflow:auto;line-height:1.55}.note{background:var(--tint);border-left:4px solid var(--accent);padding:10px 14px;margin:1em 0}figure{margin:1.2em 0}figcaption{font-size:.9em;margin-top:.45em}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}.card{background:var(--tint);border:1px solid var(--line);border-radius:9px;padding:12px 16px}.card h3{margin-top:0}.flow-step{text-align:center;margin:.35em auto}.arrow{color:var(--accent);font-weight:bold}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.94rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:.5em .65em}th{background:var(--tint)}footer{padding-bottom:30px;font-size:.9em}@media print{body{background:#fff}header,main,footer{max-width:none;padding-inline:0}nav,section{border:none;padding:0}pre{white-space:pre-wrap;background:#edf3f6;color:#192a39}h2,h3{break-after:avoid}}
+</style>
+</head>
+<body>
+<header>
+  <div class="eyebrow">动手理解 Agent · Pi 扩展入门</div>
+  <h1>从零看懂 Pi Agent 插件：以天气查询为例</h1>
+  <p class="lede">同一个「查上海天气」，为什么输入 <code>/weather 上海</code> 不需要模型，而问一句「上海现在天气怎么样？」却需要？理解这两条路径，就能分清模型、Agent 宿主、插件、工具和外部 API 各自做什么。</p>
+</header>
+<main>
+<nav aria-label="文章目录"><ul>
+<li><a href="#try">01 · 先跑起来</a></li><li><a href="#concepts">02 · 认识五个角色</a></li><li><a href="#architecture">03 · 一张图看懂架构</a></li><li><a href="#plugin">04 · 插件是怎么接入 Pi 的</a></li><li><a href="#weather">05 · 天气数据从哪里来</a></li><li><a href="#debug">06 · 排错与边界</a></li><li><a href="#exercise">07 · 动手改一次</a></li>
+</ul></nav>
+<section id="try">
+<h2>01 · 先跑起来：用两种方式问同一件事</h2>
+<p>在系统终端执行下面两行。<code>cd</code> 进入项目目录，<code>-e</code> 临时加载指定的扩展，<code>--no-extensions</code> 则跳过其他自动发现的扩展，方便单独验证这个 Demo。它不会把插件装进全局配置，也不需要单独执行 <code>npm install</code>。</p>
+<pre><code>git clone https://github.com/bingyy9/pi-weather-demo.git
+cd pi-weather-demo
+pi --no-extensions -e ./extension.ts</code></pre>
+<p>下面两条不是 Shell 命令，<strong>要输入到启动后的 Pi 界面</strong>：</p>
+<div class="grid">
+<div class="card"><h3>方式 A：人直接下命令</h3><p><code>/weather 上海</code></p><p>Pi 直接执行插件代码，通过界面通知显示结果。命令本身不发起大模型请求。</p></div>
+<div class="card"><h3>方式 B：人用自然语言提问</h3><p>请用天气工具查一下上海现在的天气。</p><p>Pi 把问题交给模型。模型选择调用 <code>get_weather</code> 后，Pi 才执行工具。这个入口依赖可用的模型配置。</p></div>
+</div>
+<p>一次实际查询曾返回「上海 · 上海市 · 中国：阴，6.3 °C（体感 4.1 °C），湿度 80%，风速 3.7 km/h」。这是历史演示值，不是此刻天气。查询要联网，但公开天气接口不需要天气 API Key。</p>
+</section>
+<section id="concepts">
+<h2>02 · 认识五个角色</h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">角色</th><th scope="col">在这个 Demo 里的职责</th></tr></thead>
+<tbody>
+<tr><th scope="row">模型（LLM）</th><td>理解自然语言，并在需要时生成「调用哪个工具、传什么参数」的请求。它不负责实际发天气 HTTP 请求。</td></tr>
+<tr><th scope="row">Pi（Agent 宿主）</th><td>运行会话、加载扩展、展示界面。自然语言入口中，它把工具描述发给模型、校验工具参数、执行工具并回传结果。</td></tr>
+<tr><th scope="row">扩展（Extension）</th><td>加载到 Pi 进程里的 TypeScript 模块，告诉 Pi 多了哪些命令、工具或事件行为。本例不需要另起一个服务。</td></tr>
+<tr><th scope="row">工具（Tool）</th><td><strong>模型可以请求调用</strong>的能力。这里是 <code>get_weather</code>，它约定接收一个名为 <code>city</code> 的字符串参数。</td></tr>
+<tr><th scope="row">外部 API</th><td>Open-Meteo 的 HTTP 接口。一个把地名转成经纬度，另一个按经纬度返回天气数据。</td></tr>
+</tbody></table></div>
+<p class="note"><strong>最容易混淆的一点：</strong><code>/weather</code> 是给人输入的命令，<code>get_weather</code> 是给模型调用的工具。两者都由 Pi 执行，但命令并不会先调用模型，也不需要绕道调用 <code>get_weather</code>。</p>
+</section>
+<section id="architecture">
+<h2>03 · 一张图看懂架构：两个入口，共用查询</h2>
+<figure>
+<div class="grid"><div class="card"><strong>命令入口</strong><br>人输入 <code>/weather 上海</code><br>→ Pi 执行命令的 <code>handler</code></div><div class="card"><strong>自然语言入口</strong><br>人提问 → Pi 请求模型<br>→ 模型提出工具调用 → Pi 执行 <code>execute</code></div></div>
+<div class="flow-step arrow" aria-hidden="true">↓ 两条路径汇合 ↓</div>
+<div class="card flow-step"><code>lookupWeather(city)</code><br>地名 → 地理编码 → 经纬度 → 当前天气 → 校验并整理数据</div>
+<div class="flow-step arrow" aria-hidden="true">↓</div>
+<div class="card flow-step"><code>formatWeather(weather)</code> 生成结果文本<br>命令：Pi 通知显示 ｜ 工具：Pi 把工具结果交回模型，模型通常再给出回答</div>
+<figcaption>架构图：天气数据由同一段代码获取。模型路线多出来的是自然语言理解、工具选择和回答组织。</figcaption>
+</figure>
+<ul>
+<li><a href="./extension.ts"><code>extension.ts</code></a> 是<strong>与 Pi 接线的地方</strong>：注册命令和工具，显示状态、通知，按 Pi 的格式返回工具结果。</li>
+<li><a href="./weather.ts"><code>weather.ts</code></a> 是<strong>查询和格式化的地方</strong>：它不知道 Pi 是什么，不依赖 Pi 的界面或模型。可以单独调用它，或用假的 <code>fetch</code> 测试失败场景。</li>
+<li><a href="./README.md"><code>README.md</code></a> 是运行说明，记录如何加载和这个 Demo 的范围。</li>
+</ul>
+<p>如果以后换天气供应商，原则上先改查询层；如果只想换一个命令名字，改接入层就够了。这就是这里拆成两个源文件的理由。</p>
+</section>
+<section id="plugin">
+<h2>04 · 插件是怎么接入 Pi 的？</h2>
+<h3>第 1 步：启动时注册，而不是启动时查天气</h3>
+<pre><code>export default function weatherExtension(pi: ExtensionAPI) {
+  // 注册给人用的 /weather
+  // 注册给模型用的 get_weather
+}</code></pre>
+<p>Pi 加载 <code>extension.ts</code> 后，调用它的默认导出函数，并传入 <code>pi</code> 接口对象。<code>pi</code> 提供注册能力，<code>ctx</code> 是某次 handler 被执行时的上下文。<strong>注册只是把能力告诉 Pi</strong>，这个阶段不会访问 Open-Meteo。</p>
+<h3>第 2 步：斜杠命令把输入交给 <code>handler</code></h3>
+<p><code>pi.registerCommand("weather", …)</code> 让 Pi 认识 <code>/weather</code>。运行 <code>/weather 上海</code> 时，<code>args</code> 是「上海」。命令先检查有无 UI，没填城市就提示用法；真正开始查询时才设置底部状态。以下是命令的核心代码：</p>
+<pre><code>ctx.ui.setStatus("weather-demo", "正在查询天气…");
+try {
+  const weather = await lookupWeather(args, ctx.signal);
+  ctx.ui.notify(formatWeather(weather), "info");
+} catch (error) {
+  ctx.ui.notify(error instanceof Error ? error.message : "天气查询失败。", "error");
+} finally {
+  ctx.ui.setStatus("weather-demo", undefined);
+}</code></pre>
+<p><code>await</code> 等待异步 HTTP 查询；<code>finally</code> 无论成功还是失败都会收尾，清掉「正在查询」状态。<code>ctx.signal</code> 是 Pi 在适用时提供的取消信号，空闲时执行命令不一定有它，所以请求还设有自己的超时。</p>
+<h3>第 3 步：模型工具有参数契约</h3>
+<p>工具的 <code>name</code> 用来标识它，<code>description</code> 告诉模型什么时候该用它。<code>parameters</code> 用 TypeBox 声明参数形状，Pi 用相应的 schema 校验模型给的参数。模型可能提出的参数是 <code>{"city":"上海"}</code>，而不是输出一条 Shell 命令。</p>
+<pre><code>parameters: Type.Object({ city: Type.String({ minLength: 2, maxLength: 100 }) }),
+async execute(_id, { city }, signal) {
+  const weather = await lookupWeather(city, signal);
+  return {
+    content: [{ type: "text", text: formatWeather(weather) }],
+    details: weather,
+  };
+}</code></pre>
+<p><code>content</code> 是回传给模型看的内容；<code>details</code> 保存更适合扩展处理或自定义渲染的结构化数据。工具失败时，<code>lookupWeather</code> 抛出错误，由 Pi 报告工具执行失败，而不是生成一条看似正常的天气结果。模型是否选择调用工具并不由本插件强制。</p>
+<p class="note">Pi 扩展还可以通过 <code>pi.on</code> 订阅会话、模型或工具事件。本 Demo 没用事件监听：只有用户触发命令，或 Pi 执行模型提出的工具调用时，才会开始查询。</p>
+</section>
+<section id="weather">
+<h2>05 · 天气数据从哪里来？</h2>
+<ol>
+<li><strong>整理输入。</strong>去掉首尾空白、转换中文逗号，并校验长度。逗号后可以指定地区，例如 <code>Paris, France</code>；无结果时可以试英文名。</li>
+<li><strong>先找坐标。</strong>用 Open-Meteo 地理编码 <code>/v1/search</code> 搜索地名，取服务返回的第一项。地名可能重名，所以结果会显示匹配到的城市、行政区和国家，而不是只原样重复用户输入。</li>
+<li><strong>再按坐标查天气。</strong>向 <code>/v1/forecast</code> 传经纬度，但只请求 <code>current</code> 字段；<code>timezone=auto</code> 按查询地返回当地时间。虽说接口路径包含 <code>forecast</code>，这个 Demo 并没有请求未来预报。</li>
+<li><strong>把 API 数据变成应用数据。</strong>检查时间、时区和数值是否齐全；把 WMO 天气代码（例如 <code>3</code>）转成「阴」，把 <code>temperature_2m</code> 整理成 <code>temperatureC</code>。字段值为 <code>0</code> 不等于缺失：零度、零风速都可能是有效值。</li>
+</ol>
+<p>为什么不并行发两次请求？因为第二次需要第一次返回的经纬度。代码在第一次请求前创建一个 <strong>10 秒总超时</strong>，把同一个信号传给这两个顺序请求；如果 Pi 提供取消信号，也会合并进去。对 HTTP 状态错误、网络连接失败和无效返回，插件会给出错误提示，不用虚构的天气兜底。</p>
+<p>API 参考：<a href="https://open-meteo.com/en/docs/geocoding-api">Open-Meteo 地理编码</a> · <a href="https://open-meteo.com/en/docs">Open-Meteo 天气接口</a>。</p>
+</section>
+<section id="debug">
+<h2>06 · 排错与边界</h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">看到了什么</th><th scope="col">第一步查哪里</th></tr></thead>
+<tbody>
+<tr><td>Pi 里找不到 <code>/weather</code></td><td>确认在 Demo 目录启动了新的 Pi 进程，并使用 <code>-e ./extension.ts</code>。临时加载不会自动出现在其他会话里。</td></tr>
+<tr><td>斜杠命令能查，但自然语言不查</td><td>先检查模型配置，然后明确说「用 <code>get_weather</code> 查上海」。斜杠命令成功，只能说明查询路径可用，不代表模型一定选择了工具。</td></tr>
+<tr><td>地名不对或没结果</td><td>看返回的地区和时区，给地名加上省份或国家，也可以试英文拼写。</td></tr>
+<tr><td>超时、无法连接或 HTTP 429</td><td>检查网络；429 通常表示请求过多，先等一会儿再试。不要把失败当成没有降水。</td></tr>
+</tbody>
+</table></div>
+<p><strong>目前有意不做：</strong>未来预报、同名候选选择、本地定位、缓存。查询会把输入的地名及匹配到的坐标发送给 Open-Meteo；不会读取设备位置。显示的是天气模型估算，不是站点现场观测。另一个容易忽略的边界：Pi 扩展和宿主处于同一进程，不是安全沙箱；本 Demo 只做只读天气查询，但不要因此加载不受信任的扩展。</p>
+<p><strong>验证记录：</strong>已在 Pi 的 RPC 模式中加载扩展，实际运行 <code>/weather 上海</code> 并收到天气通知；也检查了 <code>get_weather</code> 已注册并启用。这不等于验证了所有模型都会主动选用它。</p>
+</section>
+<section id="exercise">
+<h2>07 · 动手改一次，就知道自己学会了什么</h2>
+<ol>
+<li>先输入 <code>/weather</code>，不带城市。看到用法提示后，再输入 <code>/weather Shanghai</code>，对比一次真实查询。</li>
+<li>在 <code>weather.ts</code> 里改 <code>formatWeather</code>，比如把风速挪到气温后面。不改 <code>extension.ts</code>，重新启动 Pi，再用两个入口各试一次。观察的是通知和工具返回文本；模型的最终回答可能会重新措辞。</li>
+<li>最后试着回答：想让插件支持「明天」，应该只改工具描述吗？<strong>不够。</strong>得先让查询层请求并解析预报，再让命令和工具明确接收并传递日期或查询范围。模型知道去查，不等于代码已经具备查的能力。</li>
+</ol>
+<p class="note">以后做别的 Agent 插件，也可以照这个顺序：<strong>先写一个独立、可验证的函数，再用命令给人一个确定入口，最后用工具把它交给模型。</strong></p>
+</section>
+</main>
+<footer>本页是可直接离线打开的架构教程，不会在浏览器里发起天气查询。</footer>
+</body>
+</html>
